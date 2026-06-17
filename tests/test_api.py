@@ -1,10 +1,19 @@
 import json
 import os
 import uuid
+from dataclasses import dataclass
 
 import boto3
 import pytest
 from moto import mock_aws
+
+
+@dataclass
+class FakeLambdaContext:
+    function_name: str = "test-function"
+    memory_limit_in_mb: int = 128
+    invoked_function_arn: str = "arn:aws:lambda:us-east-1:123456789012:function:test"
+    aws_request_id: str = "test-request-id"
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +96,7 @@ class TestCreateSnippet:
             },
         )
 
-        response = lambda_handler(event, None)
+        response = lambda_handler(event, FakeLambdaContext())
         body = json.loads(response["body"])
 
         assert response["statusCode"] == 201
@@ -98,7 +107,7 @@ class TestCreateSnippet:
 
         event = _make_event("POST", "/snippets", body={"content": "some code"})
 
-        response = lambda_handler(event, None)
+        response = lambda_handler(event, FakeLambdaContext())
         body = json.loads(response["body"])
 
         assert response["statusCode"] == 201
@@ -110,7 +119,7 @@ class TestListSnippets:
         from src.api.app import lambda_handler
 
         event = _make_event("GET", "/snippets")
-        response = lambda_handler(event, None)
+        response = lambda_handler(event, FakeLambdaContext())
         body = json.loads(response["body"])
 
         assert response["statusCode"] == 200
@@ -144,7 +153,7 @@ class TestGetSnippet:
             "/snippets/nonexistent",
             path_params={"id": "nonexistent"},
         )
-        response = lambda_handler(event, None)
+        response = lambda_handler(event, FakeLambdaContext())
 
         assert response["statusCode"] == 404
 
@@ -181,7 +190,7 @@ class TestDeleteSnippet:
             "/snippets/nonexistent",
             path_params={"id": "nonexistent"},
         )
-        response = lambda_handler(event, None)
+        response = lambda_handler(event, FakeLambdaContext())
 
         assert response["statusCode"] == 404
 

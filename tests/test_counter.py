@@ -1,9 +1,18 @@
 import json
 import os
+from dataclasses import dataclass
 
 import boto3
 import pytest
 from moto import mock_aws
+
+
+@dataclass
+class FakeLambdaContext:
+    function_name: str = "test-counter"
+    memory_limit_in_mb: int = 128
+    invoked_function_arn: str = "arn:aws:lambda:us-east-1:123456789012:function:test-counter"
+    aws_request_id: str = "test-request-id"
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +75,7 @@ class TestCounterLambda:
         from src.counter.app import lambda_handler
 
         event = _make_sns_event()
-        lambda_handler(event, None)
+        lambda_handler(event, FakeLambdaContext())
 
         table = dynamodb_table.Table("test-snippets")
         response = table.get_item(
@@ -81,7 +90,7 @@ class TestCounterLambda:
 
         for i in range(3):
             event = _make_sns_event(snippet_id=f"snip-{i}")
-            lambda_handler(event, None)
+            lambda_handler(event, FakeLambdaContext())
 
         table = dynamodb_table.Table("test-snippets")
         response = table.get_item(
