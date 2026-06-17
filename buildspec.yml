@@ -1,0 +1,36 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - pip install aws-sam-cli
+      - pip install -r tests/requirements-test.txt
+
+  pre_build:
+    commands:
+      - echo "Running unit tests..."
+      - pytest tests/ -v --tb=short
+
+  build:
+    commands:
+      - echo "Building SAM application..."
+      - sam build
+
+  post_build:
+    commands:
+      - echo "Deploying to ${DEPLOY_ENV:-dev}..."
+      - |
+        sam deploy \
+          --stack-name capstone-snippets-${DEPLOY_ENV:-dev} \
+          --parameter-overrides Environment=${DEPLOY_ENV:-dev} \
+          --no-confirm-changeset \
+          --no-fail-on-empty-changeset \
+          --resolve-s3 \
+          --capabilities CAPABILITY_NAMED_IAM
+
+artifacts:
+  type: zip
+  files:
+    - '**/*'

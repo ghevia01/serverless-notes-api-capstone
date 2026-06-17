@@ -1,0 +1,477 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Capstone Snippets - A serverless Pastebin/code-snippet service
+  exercising all four DVA-C02 exam domains.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - prod
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 256
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Tracing: Active
+    Environment:
+      Variables:
+        SNIPPETS_TABLE: !Ref SnippetsTable
+        SNIPPETS_BUCKET: !Ref SnippetsBucket
+        SNS_TOPIC_ARN: !Ref NewSnippetTopic
+        POWERTOOLS_SERVICE_NAME: capstone-snippets
+        POWERTOOLS_METRICS_NAMESPACE: CapstoneSnippets
+        LOG_LEVEL: INFO
+
+Resources:
+  # ============================================================
+  # Cognito User Pool
+  # ============================================================
+  CognitoUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub capstone-snippets-${Environment}
+      AutoVerifiedAttributes:
+        - email
+      UsernameAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+
+  CognitoUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub capstone-snippets-client-${Environment}
+      UserPoolId: !Ref CognitoUserPool
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+      GenerateSecret: false
+
+  # ============================================================
+  # HTTP API with JWT Authorizer
+  # ============================================================
+  SnippetsHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Environment
+      Auth:
+        Authorizers:
+          CognitoJwtAuthorizer:
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${CognitoUserPool}
+              audience:
+                - !Ref CognitoUserPoolClient
+            IdentitySource: $request.header.Authorization
+        DefaultAuthorizer: CognitoJwtAuthorizer
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+
+  # ============================================================
+  # DynamoDB Table (single-table design)
+  # ============================================================
+  SnippetsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub capstone-snippets-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      Tags:
+        - Key: Project
+          Value: capstone-snippets
+
+  # ============================================================
+  # S3 Bucket (snippet bodies, KMS encrypted)
+  # ============================================================
+  SnippetsKmsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: CMK for Snippets S3 bucket encryption
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowRootAccount
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          - Sid: AllowLambdaUsage
+            Effect: Allow
+            Principal:
+              AWS:
+                - !GetAtt ApiLambdaRole.Arn
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey
+              - kms:DescribeKey
+            Resource: '*'
+
+  SnippetsKmsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/capstone-snippets-${Environment}
+      TargetKeyId: !Ref SnippetsKmsKey
+
+  SnippetsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub capstone-snippets-${AWS::AccountId}-${Environment}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref SnippetsKmsKey
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  SnippetsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SnippetsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyNonTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt SnippetsBucket.Arn
+              - !Sub ${SnippetsBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # ============================================================
+  # SNS Topic (new-snippet events)
+  # ============================================================
+  NewSnippetTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub capstone-snippets-new-snippet-${Environment}
+
+  # ============================================================
+  # API Lambda Function
+  # ============================================================
+  ApiLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub capstone-snippets-api-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:DeleteItem
+                Resource:
+                  - !GetAtt SnippetsTable.Arn
+                  - !Sub ${SnippetsTable.Arn}/index/*
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                Resource: !Sub ${SnippetsBucket.Arn}/*
+        - PolicyName: KMSAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                  - kms:DescribeKey
+                Resource: !GetAtt SnippetsKmsKey.Arn
+        - PolicyName: SNSPublish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref NewSnippetTopic
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub capstone-snippets-api-${Environment}
+      CodeUri: src/api/
+      Handler: app.lambda_handler
+      Role: !GetAtt ApiLambdaRole.Arn
+      AutoPublishAlias: live
+      DeploymentPreference:
+        Type: Canary10Percent5Minutes
+        Alarms:
+          - !Ref ApiFunctionErrorAlarm
+      Events:
+        PostSnippet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SnippetsHttpApi
+            Path: /snippets
+            Method: POST
+        ListSnippets:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SnippetsHttpApi
+            Path: /snippets
+            Method: GET
+        GetSnippet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SnippetsHttpApi
+            Path: /snippets/{id}
+            Method: GET
+        DeleteSnippet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SnippetsHttpApi
+            Path: /snippets/{id}
+            Method: DELETE
+
+  # ============================================================
+  # Counter Lambda Function (SNS subscriber)
+  # ============================================================
+  CounterLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub capstone-snippets-counter-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+        - PolicyName: DynamoDBCounterAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt SnippetsTable.Arn
+
+  CounterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub capstone-snippets-counter-${Environment}
+      CodeUri: src/counter/
+      Handler: app.lambda_handler
+      Role: !GetAtt CounterLambdaRole.Arn
+      AutoPublishAlias: live
+      DeploymentPreference:
+        Type: Canary10Percent5Minutes
+        Alarms:
+          - !Ref CounterFunctionErrorAlarm
+      Events:
+        NewSnippetEvent:
+          Type: SNS
+          Properties:
+            Topic: !Ref NewSnippetTopic
+
+  # ============================================================
+  # CloudWatch Alarms (for canary rollback)
+  # ============================================================
+  ApiFunctionErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub capstone-snippets-api-errors-${Environment}
+      AlarmDescription: API Lambda error rate alarm for canary rollback
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+
+  CounterFunctionErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub capstone-snippets-counter-errors-${Environment}
+      AlarmDescription: Counter Lambda error rate alarm for canary rollback
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CounterFunction
+
+  # ============================================================
+  # CloudWatch Logs (30-day retention)
+  # ============================================================
+  ApiFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/capstone-snippets-api-${Environment}
+      RetentionInDays: 30
+
+  CounterFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/capstone-snippets-counter-${Environment}
+      RetentionInDays: 30
+
+  # ============================================================
+  # CloudWatch Dashboard
+  # ============================================================
+  SnippetsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub capstone-snippets-${Environment}
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "API Gateway - Requests & Latency",
+                "metrics": [
+                  ["AWS/ApiGateway", "Count", "ApiId", "${SnippetsHttpApi}", {"stat": "Sum"}],
+                  ["AWS/ApiGateway", "Latency", "ApiId", "${SnippetsHttpApi}", {"stat": "p95"}],
+                  ["AWS/ApiGateway", "4xx", "ApiId", "${SnippetsHttpApi}", {"stat": "Sum"}],
+                  ["AWS/ApiGateway", "5xx", "ApiId", "${SnippetsHttpApi}", {"stat": "Sum"}]
+                ],
+                "region": "${AWS::Region}",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "Lambda - Errors & Duration",
+                "metrics": [
+                  ["AWS/Lambda", "Errors", "FunctionName", "${ApiFunction}", {"stat": "Sum"}],
+                  ["AWS/Lambda", "Throttles", "FunctionName", "${ApiFunction}", {"stat": "Sum"}],
+                  ["AWS/Lambda", "Duration", "FunctionName", "${ApiFunction}", {"stat": "Average"}],
+                  ["AWS/Lambda", "Errors", "FunctionName", "${CounterFunction}", {"stat": "Sum"}]
+                ],
+                "region": "${AWS::Region}",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "title": "DynamoDB - Capacity & Throttles",
+                "metrics": [
+                  ["AWS/DynamoDB", "ConsumedReadCapacityUnits", "TableName", "${SnippetsTable}", {"stat": "Sum"}],
+                  ["AWS/DynamoDB", "ConsumedWriteCapacityUnits", "TableName", "${SnippetsTable}", {"stat": "Sum"}],
+                  ["AWS/DynamoDB", "ThrottledRequests", "TableName", "${SnippetsTable}", {"stat": "Sum"}]
+                ],
+                "region": "${AWS::Region}",
+                "period": 300
+              }
+            },
+            {
+              "type": "log",
+              "x": 12, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "title": "Recent Errors",
+                "query": "SOURCE '/aws/lambda/capstone-snippets-api-${Environment}' | fields @timestamp, @message | filter @message like /ERROR/ | sort @timestamp desc | limit 20",
+                "region": "${AWS::Region}"
+              }
+            }
+          ]
+        }
+
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API endpoint URL
+    Value: !Sub https://${SnippetsHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}
+
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref CognitoUserPool
+
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID
+    Value: !Ref CognitoUserPoolClient
+
+  SnippetsTableName:
+    Description: DynamoDB table name
+    Value: !Ref SnippetsTable
+
+  SnippetsBucketName:
+    Description: S3 bucket for snippet bodies
+    Value: !Ref SnippetsBucket
+
+  NewSnippetTopicArn:
+    Description: SNS topic ARN for new snippet events
+    Value: !Ref NewSnippetTopic

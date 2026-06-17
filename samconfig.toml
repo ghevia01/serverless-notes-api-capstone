@@ -1,0 +1,12 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "capstone-snippets-dev"
+resolve_s3 = true
+capabilities = "CAPABILITY_NAMED_IAM"
+region = "us-east-1"
+parameter_overrides = "Environment=dev"
+confirm_changeset = true
+
+[default.build.parameters]
+use_container = false
