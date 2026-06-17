@@ -133,10 +133,10 @@ class TestListSnippets:
             "/snippets",
             body={"title": "Test", "language": "go", "content": "package main"},
         )
-        lambda_handler(create_event, None)
+        lambda_handler(create_event, FakeLambdaContext())
 
         list_event = _make_event("GET", "/snippets")
-        response = lambda_handler(list_event, None)
+        response = lambda_handler(list_event, FakeLambdaContext())
         body = json.loads(response["body"])
 
         assert response["statusCode"] == 200
@@ -165,7 +165,7 @@ class TestGetSnippet:
             "/snippets",
             body={"title": "URL Test", "language": "rust", "content": "fn main() {}"},
         )
-        create_response = lambda_handler(create_event, None)
+        create_response = lambda_handler(create_event, FakeLambdaContext())
         snippet_id = json.loads(create_response["body"])["snippetId"]
 
         get_event = _make_event(
@@ -173,7 +173,7 @@ class TestGetSnippet:
             f"/snippets/{snippet_id}",
             path_params={"id": snippet_id},
         )
-        response = lambda_handler(get_event, None)
+        response = lambda_handler(get_event, FakeLambdaContext())
         body = json.loads(response["body"])
 
         assert response["statusCode"] == 200
@@ -202,7 +202,7 @@ class TestDeleteSnippet:
             "/snippets",
             body={"title": "To Delete", "language": "js", "content": "console.log()"},
         )
-        create_response = lambda_handler(create_event, None)
+        create_response = lambda_handler(create_event, FakeLambdaContext())
         snippet_id = json.loads(create_response["body"])["snippetId"]
 
         delete_event = _make_event(
@@ -210,11 +210,11 @@ class TestDeleteSnippet:
             f"/snippets/{snippet_id}",
             path_params={"id": snippet_id},
         )
-        response = lambda_handler(delete_event, None)
+        response = lambda_handler(delete_event, FakeLambdaContext())
 
         assert response["statusCode"] == 200
 
         list_event = _make_event("GET", "/snippets")
-        list_response = lambda_handler(list_event, None)
+        list_response = lambda_handler(list_event, FakeLambdaContext())
         body = json.loads(list_response["body"])
         assert len(body["snippets"]) == 0

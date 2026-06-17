@@ -83,7 +83,7 @@ def create_snippet():
     metrics.add_metric(name="SnippetCreated", unit=MetricUnit.Count, value=1)
     logger.info("Snippet created", extra={"snippet_id": snippet_id, "user": user_sub})
 
-    return {"statusCode": 201, "snippetId": snippet_id}
+    return {"snippetId": snippet_id}, 201
 
 
 @app.get("/snippets")
