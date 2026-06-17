@@ -131,16 +131,6 @@ Resources:
               AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
             Action: kms:*
             Resource: '*'
-          - Sid: AllowLambdaUsage
-            Effect: Allow
-            Principal:
-              AWS:
-                - !GetAtt ApiLambdaRole.Arn
-            Action:
-              - kms:Decrypt
-              - kms:GenerateDataKey
-              - kms:DescribeKey
-            Resource: '*'
 
   SnippetsKmsKeyAlias:
     Type: AWS::KMS::Alias
@@ -352,7 +342,7 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       Dimensions:
         - Name: FunctionName
-          Value: !Ref ApiFunction
+          Value: !Sub capstone-snippets-api-${Environment}
 
   CounterFunctionErrorAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -368,7 +358,7 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       Dimensions:
         - Name: FunctionName
-          Value: !Ref CounterFunction
+          Value: !Sub capstone-snippets-counter-${Environment}
 
   # ============================================================
   # CloudWatch Logs (30-day retention)
